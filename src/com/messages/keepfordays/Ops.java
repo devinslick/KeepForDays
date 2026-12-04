@@ -436,6 +436,63 @@ public final class Ops {
         }
     }
 
+    /** v1.1.0: machine-parseable one-line state for the HA REPORT action.
+     *  Format contract lives in the repo README — change both together.
+     *  Posted as notification kind "ha" (n_ha defaults ON via the generic
+     *  branch in notifEnabled — no dedicated pref branch needed). */
+    public static String haStateString(Context c) {
+        StringBuilder s = new StringBuilder("kfd_state");
+        String ver;
+        try {
+            ver = c.getPackageManager()
+                   .getPackageInfo(PKG_SELF, 0).versionName;
+        } catch (Throwable t) { ver = "?"; }
+        s.append(" ver=").append(ver);
+        s.append(" window=").append(retentionDays(c)).append('d');
+        boolean on = scheduleEnabled(c);
+        s.append(" schedule=").append(on ? "ON" : "OFF");
+        s.append(" run=");
+        if (on) {
+            s.append(fmtHM(runHour(c), runMinute(c)));
+            long at = armedForMs(c);
+            s.append(" next=").append(at > 0 ? fmtTime(at) : "-");
+        } else {
+            s.append("- next=-");
+        }
+        boolean sms = isProvisioned(c);
+        boolean call = isCallProvisioned(c);
+        s.append(" provisioned=")
+         .append(sms && call ? "sms+calls" : sms ? "sms" : call ? "calls" : "none");
+        String v = lastVerdict(c);
+        s.append(" verdict=\"").append(v == null ? "" : v.replace("\"", "'")).append('"');
+        s.append(" ops=run_retention,report,set_window,commit_window,set_schedule,set_run_time,set_key");
+        return s.toString();
+    }
+
+    // ---- v1.1.0 HA window arm/commit (never applied without COMMIT) ----
+
+    public static long PENDING_WINDOW_TTL_MS = 10 * 60 * 1000L;
+
+    public static void armWindowPending(Context c, int days) {
+        long exp = System.currentTimeMillis() + PENDING_WINDOW_TTL_MS;
+        p(c).edit().putInt("ha_pending_days", days)
+              .putLong("ha_pending_exp", exp).commit();
+        Log2.line(c, "ha: SET_WINDOW ARMED old=" + retentionDays(c)
+                + "d new=" + days + "d — send COMMIT_WINDOW within 10m");
+    }
+
+    public static int pendingWindowDays(Context c) {
+        return p(c).getInt("ha_pending_days", -1);
+    }
+
+    public static long pendingWindowExp(Context c) {
+        return p(c).getLong("ha_pending_exp", 0L);
+    }
+
+    public static void clearWindowPending(Context c) {
+        p(c).edit().remove("ha_pending_days").remove("ha_pending_exp").commit();
+    }
+
     // ---- counts (plain READ_SMS — no role needed; do not regress) ----
 
     public static int countRows(Context c, Uri uri, String sel, String[] args) {
@@ -472,6 +529,7 @@ public final class Ops {
             return res;
         }
         int days = retentionDays(c);
+        // v1.1.0: cutoff is snapshotted — HA window changes mid-pass apply NEXT pass
         long cutMs = System.currentTimeMillis() - days * DAY_MS;
         String smsCut = String.valueOf(cutMs);
         String mmsCut = String.valueOf(cutMs / 1000L);

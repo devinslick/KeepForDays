@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.messages.keepfordays"
-    android:versionCode="2"
-    android:versionName="1.0.1">
+    android:versionCode="3"
+    android:versionName="1.1.0">
 
     <uses-permission android:name="android.permission.READ_SMS"/>
     <uses-permission android:name="android.permission.SEND_SMS"/>
@@ -105,13 +105,22 @@
         <service android:name=".RetentionJob" android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE"/>
 
-        <!-- Home Assistant trigger: shared-secret key extra (HA companion
-             is 3P; no platform gate covers it). Wrong/missing key = loud
-             refusal, nothing runs. RUN_PASS is explicit-component only
-             (orchestration entry point, not implicit-broadcast). -->
+        <!-- Home Assistant trigger + management commands: shared-secret
+             key extra (HA companion is 3P; no platform gate covers it).
+             Wrong/missing key = loud events.log refusal, nothing runs.
+             v1.1.0: the receiver's key gate covers REPORT/SET_SCHEDULE/
+             SET_RUN_TIME/SET_WINDOW/COMMIT_WINDOW/SET_KEY too. RUN_PASS is
+             explicit-component only (orchestration entry point, not
+             implicit-broadcast). -->
         <receiver android:name=".RetentionReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="com.messages.keepfordays.action.RUN_RETENTION"/>
+                <action android:name="com.messages.keepfordays.action.REPORT"/>
+                <action android:name="com.messages.keepfordays.action.SET_SCHEDULE"/>
+                <action android:name="com.messages.keepfordays.action.SET_RUN_TIME"/>
+                <action android:name="com.messages.keepfordays.action.SET_WINDOW"/>
+                <action android:name="com.messages.keepfordays.action.COMMIT_WINDOW"/>
+                <action android:name="com.messages.keepfordays.action.SET_KEY"/>
             </intent-filter>
         </receiver>
 
