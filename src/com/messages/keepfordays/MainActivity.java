@@ -32,7 +32,7 @@ import java.io.OutputStream;
  *  run). Engine logic stays in Ops/TestOps — this file is UI only. */
 public class MainActivity extends Activity {
 
-    static final String VER = "1.0.1";
+    static final String VER = "1.1.0";
 
     static final String[] NAV = {"Home", "Basic", "Advanced", "Scheduling",
             "Notifications", "Debug", "Help", "Logs", "About"};
@@ -837,11 +837,77 @@ public class MainActivity extends Activity {
         });
         haYaml.addView(haCopy);
         sectionHost.addView(haYaml);
+        helpCard("Home Assistant — management commands",
+                "Beyond firing a pass, HA can fully manage this app with"
+                + " the same shared key (same transport, one command per"
+                + " broadcast):\n"
+                + "REPORT — posts a machine-readable state line as a"
+                + " notification (KFD state).\n"
+                + "SET_SCHEDULE — on:true/false toggles the daily schedule.\n"
+                + "SET_RUN_TIME — h/m (0-23 / 0-59) sets the daily run time.\n"
+                + "SET_WINDOW — days: increasing the window applies"
+                + " immediately; REDUCING it only ARMS for 10 minutes —"
+                + " send COMMIT_WINDOW to apply (a safety two-step: the"
+                + " window is what decides what gets deleted).\n"
+                + "SET_KEY — newkey rotates the shared key (8-64 chars,"
+                + " no comma/colon/space); the FIRST key is set here in"
+                + " the app, never via HA.\n"
+                + "Extras are comma-separated name:value pairs; bare"
+                + " numbers and true/false pass as typed values. Wrong or"
+                + " missing key: refused in the event log, nothing runs."
+                + " Provisioning can only be granted by adb — HA can read"
+                + " its status via REPORT but never change it.");
+        LinearLayout haMgmt = Ui.card(this);
+        final String haMgmtYaml =
+                "- action: notify.mobile_app_<name>\n"
+                + "  data:\n"
+                + "    message: command_broadcast_intent\n"
+                + "    data:\n"
+                + "      intent_package_name: com.messages.keepfordays\n"
+                + "      intent_action: >-\n"
+                + "        com.messages.keepfordays.action.REPORT\n"
+                + "      intent_extras: \"key:<YOUR_SHARED_KEY>\"\n"
+                + "- action: notify.mobile_app_<name>\n"
+                + "  data:\n"
+                + "    message: command_broadcast_intent\n"
+                + "    data:\n"
+                + "      intent_package_name: com.messages.keepfordays\n"
+                + "      intent_action: >-\n"
+                + "        com.messages.keepfordays.action.SET_RUN_TIME\n"
+                + "      intent_extras: \"key:<YOUR_SHARED_KEY>, h:5, m:30\"\n"
+                + "- action: notify.mobile_app_<name>\n"
+                + "  data:\n"
+                + "    message: command_broadcast_intent\n"
+                + "    data:\n"
+                + "      intent_package_name: com.messages.keepfordays\n"
+                + "      intent_action: >-\n"
+                + "        com.messages.keepfordays.action.SET_WINDOW\n"
+                + "      intent_extras: \"key:<YOUR_SHARED_KEY>, days:45\"\n"
+                + "- action: notify.mobile_app_<name>\n"
+                + "  data:\n"
+                + "    message: command_broadcast_intent\n"
+                + "    data:\n"
+                + "      intent_package_name: com.messages.keepfordays\n"
+                + "      intent_action: >-\n"
+                + "        com.messages.keepfordays.action.COMMIT_WINDOW\n"
+                + "      intent_extras: \"key:<YOUR_SHARED_KEY>\"";
+        haMgmt.addView(Ui.mono(this, haMgmtYaml));
+        Button haMgmtCopy = Ui.tonal(this, "COPY MANAGEMENT YAML");
+        haMgmtCopy.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                Ui.copyToClipboard(MainActivity.this, haMgmtYaml,
+                        "Management YAML copied — edit <YOUR_SHARED_KEY>");
+            }
+        });
+        haMgmt.addView(haMgmtCopy);
+        sectionHost.addView(haMgmt);
         helpCard("Home Assistant — notes & troubleshooting",
                 "intent_package_name is REQUIRED by the companion app (it"
                 + " makes the broadcast explicit); intent_extras items are"
                 + " comma-separated name:value pairs — here exactly one,"
-                + " the key. If nothing happens: check Logs for 'ha:"
+                + " the key (spaces after commas are tolerated: names are"
+                + " matched ignoring surrounding whitespace). If nothing"
+                + " happens: check Logs for 'ha:"
                 + " REFUSED — key mismatch' (fix the key) or 'ha: refused"
                 + " — no key configured' (set it under Basic); confirm the"
                 + " companion app is current (command_broadcast_intent"

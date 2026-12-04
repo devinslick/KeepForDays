@@ -144,6 +144,64 @@ key is set in the app (sidebar → Basic → Home Assistant key). Current
 HA has no legacy `notify.<name>` services — a bare `notify.<name>`
 call fails with "Action not found".
 
+## Home Assistant management commands
+
+The same shared key and transport also let Home Assistant manage the
+app — one command per broadcast, all actions prefixed
+`com.messages.keepfordays.action.`:
+
+| Action | Extras | Behavior |
+|---|---|---|
+| `RUN_RETENTION` | `key` | Runs the retention pass now (per-type provisioned gate). |
+| `REPORT` | `key`, optional `seq` | Posts the machine-parseable state notification (kind `ha`). |
+| `SET_SCHEDULE` | `key`, `on` (`true`/`false`), optional `seq` | Toggles the daily schedule (existing prereq gates apply). |
+| `SET_RUN_TIME` | `key`, `h` (0-23), `m` (0-59), optional `seq` | Sets run time; re-arms if schedule is ON. |
+| `SET_WINDOW` | `key`, `days`, optional `seq` | `days ≥ current`: applies. `days < current`: ARMS only (10-min expiry). |
+| `COMMIT_WINDOW` | `key`, optional `days` echo, optional `seq` | Applies the armed pending reduction; refuses if missing/expired/mismatched. |
+| `SET_KEY` | `key`, `newkey` (8-64 chars, no `,`/`:`/whitespace), optional `seq` | Rotates the shared key. Bootstrap (first key) is app-side only. |
+
+`seq`, when present, refuses replays (a value ≤ the last applied seq
+is dropped — FCM can reorder/repeat). Wrong or missing key: refused
+loudly to the event log, nothing runs, no notification. Key values
+are never logged. Possession of the key is full control of the
+deletion policy for that device — keep it secret.
+
+State feedback rides the notification the REPORT command posts; the
+HA companion app's **Last Notification** sensor can parse it. The
+single line starts with `kfd_state` and is `k=v` space-separated
+(quoted strings):
+
+```
+kfd_state ver=1.1.0 window=30d schedule=ON run=11:30 next=2026-12-05 11:30 provisioned=sms+calls verdict="ha: pass complete — nothing older than 30d" ops=run_retention,report,set_window,commit_window,set_schedule,set_run_time,set_key
+```
+
+`provisioned=` ∈ {none, sms, calls, sms+calls}; `next=-` when OFF.
+
+Example — set the daily run time to 05:30:
+
+```yaml
+- action: notify.mobile_app_<name>
+  data:
+    message: command_broadcast_intent
+    data:
+      intent_package_name: com.messages.keepfordays
+      intent_action: com.messages.keepfordays.action.SET_RUN_TIME
+      intent_extras: "key:<YOUR_SHARED_KEY>, h:5, m:30"
+```
+
+`intent_extras` pairs are comma-separated `name:value` items. Spaces
+after commas are tolerated — the app matches names ignoring surrounding
+whitespace — though the canonical form has none (`key:K,h:5,m:30`);
+some companion versions mangle spaced names, which the app compensates
+for.
+
+Reducing the window is always the two-step: `SET_WINDOW` arms it
+(10-minute expiry, nothing changed), `COMMIT_WINDOW` applies it —
+config changes take effect at the next pass; a running pass works
+from its start-time snapshot. The first key is set in the app; after
+that `SET_KEY` rotates it. The app stays fully offline — feedback is
+the notification channel, never the network.
+
 ## Scheduling
 
 Deterministic daily run hour (panel), self-re-arming one-shot
