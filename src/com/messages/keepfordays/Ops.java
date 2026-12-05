@@ -465,6 +465,8 @@ public final class Ops {
          .append(sms && call ? "sms+calls" : sms ? "sms" : call ? "calls" : "none");
         String v = lastVerdict(c);
         s.append(" verdict=\"").append(v == null ? "" : v.replace("\"", "'")).append('"');
+        int[] t = todayCounts(c);   // v1.1.2: today=sms/mms/calls (local day)
+        s.append(" today=").append(t[0]).append('/').append(t[1]).append('/').append(t[2]);
         s.append(" ops=run_retention,report,set_window,commit_window,set_schedule,set_run_time,set_key");
         return s.toString();
     }
@@ -491,6 +493,33 @@ public final class Ops {
 
     public static void clearWindowPending(Context c) {
         p(c).edit().remove("ha_pending_days").remove("ha_pending_exp").commit();
+    }
+
+    // ---- v1.1.2 per-day deletion counters (kfd_state today=) ----
+    // App-local calendar day; lazily resets when the date rolls over.
+
+    static String todayKey() {
+        return new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+                .format(new java.util.Date());
+    }
+
+    static int[] todayCounts(Context c) {
+        if (!todayKey().equals(p(c).getString("today_date", "")))
+            return new int[]{0, 0, 0};
+        return new int[]{p(c).getInt("today_sms", 0),
+                         p(c).getInt("today_mms", 0),
+                         p(c).getInt("today_calls", 0)};
+    }
+
+    static void recordDeletions(Context c, int sms, int mms, int calls) {
+        android.content.SharedPreferences.Editor e = p(c).edit();
+        String d = todayKey();
+        boolean roll = !d.equals(p(c).getString("today_date", ""));
+        e.putString("today_date", d);
+        e.putInt("today_sms", (roll ? 0 : p(c).getInt("today_sms", 0)) + sms);
+        e.putInt("today_mms", (roll ? 0 : p(c).getInt("today_mms", 0)) + mms);
+        e.putInt("today_calls", (roll ? 0 : p(c).getInt("today_calls", 0)) + calls);
+        e.commit();
     }
 
     // ---- counts (plain READ_SMS — no role needed; do not regress) ----
@@ -613,7 +642,7 @@ public final class Ops {
                         android.provider.CallLog.Calls.CONTENT_URI,
                         "date < ?", new String[]{smsCut}, callBefore);
                 if (callOut[2] != 0) err = (err == null ? "" : err + "; ")
-                        + "call batches:" + callOut[2];
+                        + "call chunk select:" + callOut[2];
             }
             // raw sweep — same invisible-leftover rationale as SMS/MMS.
             try {
@@ -655,6 +684,7 @@ public final class Ops {
         }
         res = res + skip;
         Log2.line(c, "pass: " + res);
+        recordDeletions(c, smsDel, mmsDel, callDel);   // v1.1.2 today= counters
         if (err != null) {
             notifyKind(c, "fail", "Retention pass — errors", res);
         }
@@ -676,9 +706,13 @@ public final class Ops {
             StringBuilder ids = new StringBuilder();
             int n = 0;
             try {
+                // v1.1.2: NO LIMIT in the sort order — the CallLog provider
+                // on this build rejects it ("Invalid token LIMIT"), which
+                // silently killed the chunked path for calls. The cursor is
+                // lazy; reading DEL_CHUNK rows then closing is equivalent.
                 cur = c.getContentResolver().query(uri, new String[]{"_id"},
-                        sel, args, "date ASC, _id ASC LIMIT " + DEL_CHUNK);
-                while (cur != null && cur.moveToNext()) {
+                        sel, args, "date ASC, _id ASC");
+                while (cur != null && cur.moveToNext() && n < DEL_CHUNK) {
                     if (n > 0) ids.append(',');
                     ids.append(cur.getLong(0));
                     n++;

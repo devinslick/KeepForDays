@@ -119,13 +119,15 @@ intent_extras: "key:<OLD_KEY>,newkey:<NEW_KEY>"
 `k=v` space-separated (quoted strings):
 
 ```
-kfd_state ver=1.1.0 window=30d schedule=ON run=11:30 next=2026-12-05 11:30 provisioned=sms+calls verdict="ha: pass complete — nothing older than 30d" ops=run_retention,report,set_window,commit_window,set_schedule,set_run_time,set_key
+kfd_state ver=1.1.0 window=30d schedule=ON run=11:30 next=2026-12-05 11:30 provisioned=sms+calls verdict="ha: pass complete — nothing older than 30d" today=0/4/2 ops=run_retention,report,set_window,commit_window,set_schedule,set_run_time,set_key
 ```
 
 - `provisioned=` ∈ {`none`, `sms`, `calls`, `sms+calls`}
 - `next=-` when the schedule is OFF
 - `verdict` is the last pass/command result (it is carried on every
   REPORT, so it may read as stale after time — it is not a fresh event)
+- `today=` is v1.1.2+ — SMS/MMS/calls deleted since local midnight,
+  counted app-side, so a REPORT returns the true day-count at any time
 
 The HA companion's **Last Notification** sensor surfaces this line as
 its state (`sensor.<device>_last_notification`), which makes the app's

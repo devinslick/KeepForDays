@@ -32,7 +32,7 @@ import java.io.OutputStream;
  *  run). Engine logic stays in Ops/TestOps — this file is UI only. */
 public class MainActivity extends Activity {
 
-    static final String VER = "1.1.0";
+    static final String VER = "1.1.2";
 
     static final String[] NAV = {"Home", "Basic", "Advanced", "Scheduling",
             "Notifications", "Debug", "Help", "Logs", "About"};
