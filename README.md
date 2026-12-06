@@ -73,11 +73,16 @@ fragment you choose (Advanced → Deletion scope, or `SET_FILTER` from
 Home Assistant): set `0199` and only messages/calls whose stored
 number contains `0199` are deleted — rows that do not match are never
 deleted while the scope is set, whatever their age (the rolling window
-only applies inside the scope). Matching is a plain substring of the
-stored number: pick a digit run that appears contiguously (`0199`
-matches `555-0199`; `5550199` does not). MMS recipients are matched
-through the per-message `addr` subtable (any participant); calls match
-both `number` and `normalized_number`. The scope clause is appended to
+only applies inside the scope). Matching strips non-digit characters
+(dashes, parens, spaces, `+`, dots) from BOTH the stored number and
+the fragment before comparing, so a full 10-digit number matches every
+storage format — `5125550199`, `(512) 555-0199`, `1-512-555-0199` and
+`+15125550199` all match each other — and the fragment itself may be
+entered formatted. The fragment must contain at least one digit (a
+digit-free value would match everything). MMS recipients are matched
+through the per-message
+`addr` subtable (any participant); calls match both `number` and
+`normalized_number`. The scope clause is appended to
 every phase — visible chunked pass and raw sweep alike — and a scoped
 clause that fails takes that table's sweep down with an error: the
 pass NEVER falls back to the unscoped delete (fail-closed). Setting a

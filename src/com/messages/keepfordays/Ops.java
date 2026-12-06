@@ -114,27 +114,41 @@ public final class Ops {
 
     // ---- v1.2.0 deletion scope (address filter) ----
     // When set, retention passes delete only rows whose stored number
-    // CONTAINS this substring (SQL LIKE, wildcards escaped — a filter
-    // containing % or _ matches literally); rows that do not match are
-    // never deleted while a scope is set — the rolling window only
-    // applies inside the scope. Matching runs on the STORED string: pick
-    // a digit run that appears contiguously ("0199" matches 555-0199;
-    // "5550199" does not). Validation mirrors SET_KEY: no comma/colon/
-    // whitespace (the HA transport's delimiters; kfd_state is a
-    // space-separated token line).
+    // CONTAINS this substring. v1.2.1: BOTH sides are stripped to bare
+    // digits before comparing (nested REPLACE in the WHERE strips
+    // - ( ) space + . ) — so a full 10-digit fragment matches formatted
+    // stored forms ((512) 555-0199, 1-512-555-0199, +15125550199) and
+    // the filter itself may be entered formatted. Rows that do not
+    // match are never deleted while a scope is set — the rolling window
+    // only applies inside the scope. Validation mirrors SET_KEY (no
+    // comma/colon/whitespace — the HA transport's delimiters; kfd_state
+    // is a space-separated token line) PLUS the v1.2.1 guard: the
+    // stripped fragment must contain at least one digit ("" would match
+    // everything — the catastrophic direction).
 
     public static final int MAX_FILTER_LEN = 32;
 
     /** @return null when val is a valid scope value (or empty = clear);
-     *  otherwise the refusal text. Does NOT persist. */
+     *  otherwise the refusal text. Does NOT persist. v1.2.1: whitespace
+     *  is ALLOWED in input (it strips away); comma/colon stay banned
+     *  (HA transport + typed-extras delimiters); the value must strip
+     *  to at least one digit ("" would match everything — the
+     *  catastrophic direction). Callers store digitsOnly(val). */
     public static String checkFilterFormat(String f) {
         if (f == null) f = "";
         f = f.trim();
         if (f.length() == 0) return null;
         if (f.length() > MAX_FILTER_LEN || f.indexOf(',') >= 0
-                || f.indexOf(':') >= 0 || f.matches(".*\\s.*"))
-            return "1-" + MAX_FILTER_LEN + " chars, no comma/colon/space";
+                || f.indexOf(':') >= 0)
+            return "1-" + MAX_FILTER_LEN + " chars, no comma/colon";
+        if (f.replaceAll("\\D", "").length() == 0)
+            return "must contain at least one digit";
         return null;
+    }
+
+    /** The canonical stored form: bare digits. */
+    public static String digitsOnly(String f) {
+        return f == null ? "" : f.replaceAll("\\D", "");
     }
 
     public static String addrFilter(Context c) {
@@ -142,8 +156,9 @@ public final class Ops {
         return f == null ? "" : f;
     }
 
-    /** Validates + persists. Empty clears. @return null when saved;
-     *  an error message on refusal. */
+    /** Validates + persists (normalized to bare digits — kfd_state's
+     *  token line stays safe by construction). Empty clears.
+     *  @return null when saved; an error message on refusal. */
     public static String setAddrFilter(Context c, String f) {
         if (f == null) f = "";
         f = f.trim();
@@ -152,6 +167,7 @@ public final class Ops {
             Log2.line(c, "deletion scope REFUSED — " + bad);
             return bad;
         }
+        f = digitsOnly(f);
         if (f.length() == 0) {
             p(c).edit().putString("addr_filter", "").commit();
             Log2.line(c, "deletion scope CLEARED — all numbers in scope");
@@ -163,16 +179,24 @@ public final class Ops {
         return null;
     }
 
-    /** SQL LIKE pattern for the scope: %f% with \ % _ escaped, used with
-     *  LIKE ? ESCAPE '\' — fail-closed: no surprise-widening. */
+    /** v1.2.1 SQL fragment: the column stripped to bare digits — nested
+     *  REPLACE for the common formatting chars (dashes, parens, spaces,
+     *  +, dots). E.164 "+" and formatting both collapse, so a 10-digit
+     *  filter matches +15125550199 / (512) 555-0199 / 1-512-555-0199
+     *  alike. Applied identically to the filter value in likePattern —
+     *  both sides normalize, comparison is pure digit-run substring. */
+    static String digitsExpr(String col) {
+        String s = col;
+        for (char ch : new char[]{'-', '(', ')', ' ', '+', '.'})
+            s = "REPLACE(" + s + ",'" + ch + "','')";
+        return s;
+    }
+
+    /** SQL LIKE pattern for the scope: the filter stripped to bare
+     *  digits, wrapped in %. v1.2.1 — digits only, so no LIKE
+     *  wildcards can survive; the old ESCAPE '\' machinery is gone. */
     static String likePattern(String f) {
-        StringBuilder s = new StringBuilder("%");
-        for (int i = 0; i < f.length(); i++) {
-            char ch = f.charAt(i);
-            if (ch == '\\' || ch == '%' || ch == '_') s.append('\\');
-            s.append(ch);
-        }
-        return s.append('%').toString();
+        return "%" + f.replaceAll("\\D", "") + "%";
     }
 
     // ---- v1.2.0 HA scope arm/commit (same doctrine as SET_WINDOW) ----
@@ -757,22 +781,24 @@ public final class Ops {
         String f = addrFilter(c);
         boolean scoped = f.length() > 0;
         String like = scoped ? likePattern(f) : null;
-        String ESC = " LIKE ? ESCAPE '\\'";
-        String smsSel = "date < ?" + (scoped ? " AND address" + ESC : "");
+        String ESC = " LIKE ?";   // v1.2.1: bare-digit pattern, no escapes needed
+        String smsSel = "date < ?" + (scoped
+                ? " AND " + digitsExpr("address") + ESC : "");
         String[] smsArgs = scoped ? new String[]{smsCut, like}
                                   : new String[]{smsCut};
         // MMS has NO address column (live-proven) — recipients live in
         // the per-message addr subtable; any addr row matching = a
         // participant (FROM/TO/CC alike).
         String mmsSel = "date < ?" + (scoped
-                ? " AND _id IN (SELECT msg_id FROM addr WHERE address"
-                        + ESC + ")" : "");
+                ? " AND _id IN (SELECT msg_id FROM addr WHERE "
+                        + digitsExpr("address") + ESC + ")" : "");
         String[] mmsArgs = scoped ? new String[]{mmsCut, like}
                                   : new String[]{mmsCut};
         // CallLog: match both the display number and the E.164
         // normalized form; NULL normalized rows fall to number.
         String callSel = "date < ?" + (scoped
-                ? " AND (number" + ESC + " OR normalized_number" + ESC + ")" : "");
+                ? " AND (" + digitsExpr("number") + ESC + " OR "
+                        + digitsExpr("normalized_number") + ESC + ")" : "");
         String[] callArgs = scoped ? new String[]{smsCut, like, like}
                                    : new String[]{smsCut};
         Log2.line(c, "pass(" + source + "): provisioned mode (per-type;"

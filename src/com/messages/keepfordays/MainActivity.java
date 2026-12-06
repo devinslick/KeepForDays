@@ -32,7 +32,7 @@ import java.io.OutputStream;
  *  run). Engine logic stays in Ops/TestOps — this file is UI only. */
 public class MainActivity extends Activity {
 
-    static final String VER = "1.2.0";
+    static final String VER = "1.2.1";
 
     static final String[] NAV = {"Home", "Basic", "Advanced", "Scheduling",
             "Notifications", "Debug", "Help", "Logs", "About"};
@@ -483,14 +483,17 @@ public class MainActivity extends Activity {
                 ? "off — passes delete ALL numbers older than the window."
                 : "only rows whose number contains '" + flt
                         + "' are deleted; everything else is kept."));
-        scope.addView(Ui.small(this, "Substring match on the stored number"
-                + " — pick a digit run that appears contiguously"
-                + " (\"0199\" matches 555-0199; \"5550199\" does not)."
-                + " While a scope is set, non-matching messages and calls"
-                + " are NEVER deleted, whatever their age. Home Assistant"
-                + " changes that widen the scope (clearing or switching)"
-                + " use an arm/commit two-step; here it applies"
-                + " immediately."));
+        scope.addView(Ui.small(this, "Matching strips non-digit characters"
+                + " (dashes, parens, spaces, +, dots) from BOTH the stored"
+                + " number and your fragment before comparing — so"
+                + " 5125550199, (512) 555-0199 and 1-512-555-0199 all"
+                + " match each other, and the scope is stored as bare"
+                + " digits. A full 10-digit number works, and so does a"
+                + " suffix run like 0199. While a scope is set,"
+                + " non-matching messages and calls are NEVER deleted,"
+                + " whatever their age. Home Assistant changes that widen"
+                + " the scope (clearing or switching) use an arm/commit"
+                + " two-step; here it applies immediately."));
         final EditText scopeEdit = new EditText(this);
         scopeEdit.setHint("number contains (empty = off)");
         scopeEdit.setText(flt);
@@ -809,16 +812,19 @@ public class MainActivity extends Activity {
         helpCard("Deletion scope",
                 "Advanced > Deletion scope limits retention deletions to"
                 + " numbers containing a fragment you choose: set \"0199\""
-                + " and only messages/calls whose stored number contains"
-                + " 0199 are deleted — everything else is KEPT, whatever"
-                + " its age (the rolling window only applies inside the"
-                + " scope). Matching is a plain substring of the stored"
-                + " number, so pick a digit run that appears contiguously"
-                + " (\"0199\" matches 555-0199; \"5550199\" does not)."
-                + " Clearing the scope puts every number back in scope at"
-                + " the next pass. From Home Assistant, changes that"
-                + " widen the scope are a guarded two-step (SET_FILTER"
-                + " arms, COMMIT_FILTER applies); narrowing applies"
+                + " and only messages/calls whose number contains 0199"
+                + " are deleted — everything else is KEPT, whatever its"
+                + " age (the rolling window only applies inside the"
+                + " scope). Matching first strips non-digit characters"
+                + " (dashes, parens, spaces, +, dots) from both the"
+                + " stored number and your fragment, so a full 10-digit"
+                + " number matches every storage format, and you can"
+                + " enter the fragment formatted: (512) 555-0199. The"
+                + " fragment must contain at least one digit. Clearing"
+                + " the scope puts every number back in scope at the next"
+                + " pass. From Home Assistant, changes that widen the"
+                + " scope are a guarded two-step (SET_FILTER arms,"
+                + " COMMIT_FILTER applies); narrowing applies"
                 + " immediately.");
         helpCard("RCS",
                 "SMS and MMS work with any messaging app — they all read"
@@ -903,12 +909,15 @@ public class MainActivity extends Activity {
                 + " send COMMIT_WINDOW to apply (a safety two-step: the"
                 + " window is what decides what gets deleted).\n"
                 + "SET_FILTER — val: limits deletions to numbers"
-                + " containing it (1-32 chars, no comma/colon/space);"
-                + " empty val clears. Setting a scope from none applies"
-                + " immediately; clearing or changing ARMS for 10 minutes"
-                + " — send COMMIT_FILTER to apply (a widening scope can"
-                + " un-protect rows, so it gets the same two-step as"
-                + " window reductions).\n"
+                + " containing it; empty val clears. Non-digit characters"
+                + " (dashes/parens/spaces/+ /dots) are stripped from the"
+                + " value and the stored number before comparing, so a"
+                + " full 10-digit number matches every storage format;"
+                + " the value must contain at least one digit. Setting a"
+                + " scope from none applies immediately; clearing or"
+                + " changing ARMS for 10 minutes — send COMMIT_FILTER to"
+                + " apply (a widening scope can un-protect rows, so it"
+                + " gets the same two-step as window reductions).\n"
                 + "SET_KEY — newkey rotates the shared key (8-64 chars,"
                 + " no comma/colon/space); the FIRST key is set here in"
                 + " the app, never via HA.\n"

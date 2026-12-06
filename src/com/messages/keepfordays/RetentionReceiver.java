@@ -360,7 +360,7 @@ public class RetentionReceiver extends BroadcastReceiver {
             Ops.setLastVerdict(context, "ha: SET_FILTER refused — format");
             return;
         }
-        val = val == null ? "" : val.trim();
+        val = val == null ? "" : Ops.digitsOnly(val);   // v1.2.1: canonical bare digits
         String cur = Ops.addrFilter(context);
         if (val.equals(cur)) {
             Log2.line(context, "ha: SET_FILTER no-op (scope unchanged)");
@@ -401,7 +401,7 @@ public class RetentionReceiver extends BroadcastReceiver {
             return;
         }
         String echo = strExtra(intent, "val");
-        if (echo != null && !echo.trim().equals(pending)) {
+        if (echo != null && !Ops.digitsOnly(echo).equals(pending)) {
             Log2.line(context, "ha: COMMIT_FILTER REFUSED — echo mismatch"
                     + (pending.length() == 0 ? " (armed clear)" : ""));
             Ops.setLastVerdict(context, "ha: COMMIT refused — echo mismatch");

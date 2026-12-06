@@ -59,7 +59,7 @@ All actions are prefixed `com.messages.keepfordays.action.`:
 | `SET_RUN_TIME` | `key`, `h` (0-23), `m` (0-59), optional `seq` | Sets the daily run time; re-arms the schedule if it is ON. |
 | `SET_WINDOW` | `key`, `days` (1-36500), optional `seq` | `days ≥ current`: applies immediately. `days < current`: ARMS only (nothing changes; 10-minute expiry). |
 | `COMMIT_WINDOW` | `key`, optional `days` echo, optional `seq` | Applies the armed pending reduction; refuses if missing, expired, or echo-mismatched. |
-| `SET_FILTER` | `key`, `val` (1-32 chars, no `,`/`:`/whitespace; absent/empty = clear), optional `seq` | Sets/clears the deletion scope: only numbers containing `val` are deleted. No scope → scope: applies immediately (pure narrowing). Scope → different scope or clear: ARMS only (widening un-protects rows; 10-minute expiry). |
+| `SET_FILTER` | `key`, `val` (≤32 chars, no `,`/`:`; other non-digits are stripped for matching; ≥1 digit required; absent/empty = clear), optional `seq` | Sets/clears the deletion scope: only numbers containing `val` are deleted. No scope → scope: applies immediately (pure narrowing). Scope → different scope or clear: ARMS only (widening un-protects rows; 10-minute expiry). |
 | `COMMIT_FILTER` | `key`, optional `val` echo, optional `seq` | Applies the armed scope change; refuses if missing, expired, or echo-mismatched. |
 | `SET_KEY` | `key`, `newkey` (8-64 chars, no `,`/`:`/whitespace), optional `seq` | Rotates the shared key. Bootstrap (first key) is app-side only. |
 
@@ -113,11 +113,13 @@ intent_extras: "key:<YOUR_SHARED_KEY>,days:14"
 ```
 
 Scope deletions to numbers containing `0199` (applies immediately when
-no scope was set; clearing later is the two-step):
+no scope was set; clearing later is the two-step). Matching strips
+non-digit characters from both sides — a full 10-digit value works
+against every stored format:
 
 ```yaml
 intent_action: com.messages.keepfordays.action.SET_FILTER
-intent_extras: "key:<YOUR_SHARED_KEY>,val:0199"
+intent_extras: "key:<YOUR_SHARED_KEY>,val:(512) 555-0199"
 # later, to clear or switch (two steps):
 intent_action: com.messages.keepfordays.action.SET_FILTER
 intent_extras: "key:<YOUR_SHARED_KEY>"        # arm the clear
