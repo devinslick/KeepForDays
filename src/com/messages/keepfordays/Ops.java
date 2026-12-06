@@ -1,12 +1,15 @@
 package com.messages.keepfordays;
 
+import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
@@ -43,6 +46,13 @@ public final class Ops {
     public static final String PREFS = "ca";
     public static final String PKG_SELF = "com.messages.keepfordays";
     public static final int JOB_ID = 42;
+    public static final int ALARM_RC = 4242;
+    /** v1.1.3: REPORT replies exist to feed the HA companion sensor (the
+     *  sensor reads notifications at POST time, so pickup always precedes
+     *  expiry); the system removes them this long after posting so the
+     *  HA-driven line never lingers in the shade. Verdict/fail/test
+     *  notifications are NOT auto-cleared. */
+    public static final long HA_REPLY_CLEAR_MS = 30000L;
     static final long DAY_MS = 86400000L;
 
     private Ops() {
@@ -328,12 +338,51 @@ public final class Ops {
             boolean ok = js.getPendingJob(JOB_ID) != null;
             Log2.line(c, "schedule armed for " + fmtTime(at) + " (rc=" + rc
                     + " pendingJob=" + ok + ")");
-            if (ok) p(c).edit().putLong("next_run_ms", at).commit();
+            if (ok) {
+                p(c).edit().putLong("next_run_ms", at).commit();
+                armAlarm(c, at);   // v1.1.3 hybrid: exact alarm + this job
+            }
             return ok ? at : -1;
         } catch (Exception e) {
             Log2.line(c, "schedule arm FAILED (never-silent): " + e);
             return -1;
         }
+    }
+
+    // ---- v1.1.3 HYBRID SCHEDULE (exact alarm + persisted job) ----
+    // The persisted job survives reboots and bounds worst-case catch-up
+    // via its 2h override deadline, but deep doze can defer BOTH job
+    // batching past the run hour (observed 2026-12-06: armed 03:00,
+    // fired 10:01 at device wake). The exact alarm fires AT the run
+    // instant even in doze. Whichever twin fires first runs the pass and
+    // calls armNextRun, which REPLACES both pending triggers for today —
+    // the other twin never double-runs.
+
+    private static PendingIntent alarmPi(Context c) {
+        return PendingIntent.getBroadcast(c, ALARM_RC,
+                new Intent(c, AlarmReceiver.class),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private static void armAlarm(Context c, long at) {
+        AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) {
+            Log2.line(c, "alarm arm REFUSED: no AlarmManager");
+            return;
+        }
+        try {
+            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarmPi(c));
+            Log2.line(c, "alarm armed for " + fmtTime(at));
+        } catch (SecurityException se) {
+            // exact-alarm grant unavailable on this build — the persisted
+            // job chain still covers the run (loud, not fatal).
+            Log2.line(c, "alarm arm refused (no exact-alarm grant): " + se);
+        }
+    }
+
+    private static void cancelAlarm(Context c) {
+        AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+        if (am != null) am.cancel(alarmPi(c));
     }
 
     public static long armedForMs(Context c) {
@@ -349,6 +398,39 @@ public final class Ops {
 
     public static void recordFire(Context c) {
         p(c).edit().putLong("last_fire_ms", System.currentTimeMillis()).commit();
+    }
+
+    /** Shared body of the v1.1.3 scheduled pass (job + exact-alarm twins):
+     *  record fire, re-arm BOTH triggers for tomorrow BEFORE the pass (a
+     *  failed run never orphans the chain), then run the provisioned
+     *  pass. onDone (nullable) runs on the worker thread when the pass
+     *  settles — RetentionJob reports jobFinished through it. */
+    public static void runScheduledPass(final Context c, final Runnable onDone) {
+        recordFire(c);
+        armNextRun(c);      // chain tomorrow's run BEFORE the pass
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String verdict = deletePass(c, "job");
+                    setLastVerdict(c, "job: " + verdict);
+                    if (verdict.startsWith("SKIP")) {
+                        notifyKind(c, "fail",
+                                "Scheduled pass skipped — not provisioned",
+                                verdict + " — no messages were deleted.");
+                    } else {
+                        // v1.11.0: scheduled-run SUCCESS is a preference
+                        // (default OFF — no notification every day).
+                        notifyKind(c, "sched_ok",
+                                "Scheduled retention pass complete", verdict);
+                    }
+                } catch (Throwable t) {
+                    Log2.line(c, "job crashed: " + t);
+                } finally {
+                    if (onDone != null) onDone.run();
+                }
+            }
+        }).start();
     }
 
     /** Returns true if the requested schedule state is CONFIRMED on the platform. */
@@ -380,6 +462,7 @@ public final class Ops {
         } else {
             p(c).edit().putBoolean("sched", false).commit();
             if (js != null) js.cancel(JOB_ID);
+            cancelAlarm(c);   // v1.1.3: kill the alarm twin too
             boolean gone = js == null || js.getPendingJob(JOB_ID) == null;
             Log2.line(c, "schedule OFF: pendingJob gone=" + gone);
             return gone;
@@ -399,16 +482,22 @@ public final class Ops {
     }
 
     public static void notify(Context c, String title, String text) {
+        notify(c, title, text, false);
+    }
+
+    /** autoClear: the system removes the notification from the shade
+     *  HA_REPLY_CLEAR_MS after posting (REPORT replies only). */
+    public static void notify(Context c, String title, String text, boolean autoClear) {
         NotificationManager nm = nm(c);
         if (nm == null) return;
         String t = text.length() > 300 ? text.substring(0, 300) + "…" : text;
-        Notification n = new Notification.Builder(c, "runs")
+        Notification.Builder b = new Notification.Builder(c, "runs")
                 .setSmallIcon(android.R.drawable.sym_def_app_icon)
                 .setContentTitle(title)
                 .setContentText(t)
-                .setStyle(new Notification.BigTextStyle().bigText(text))
-                .build();
-        nm.notify(2001, n);
+                .setStyle(new Notification.BigTextStyle().bigText(text));
+        if (autoClear) b.setTimeoutAfter(HA_REPLY_CLEAR_MS);
+        nm.notify(2001, b.build());
     }
 
     // ---- v1.11.0 notification preferences ----
@@ -430,7 +519,9 @@ public final class Ops {
      *  suppressed posts are logged (never silently dropped overall). */
     public static void notifyKind(Context c, String kind, String title, String text) {
         if (notifEnabled(c, kind)) {
-            notify(c, title, text);
+            // v1.1.3: REPORT replies ("ha") auto-clear shortly after the
+            // companion sensor has read them — see HA_REPLY_CLEAR_MS.
+            notify(c, title, text, "ha".equals(kind));
         } else {
             Log2.line(c, "notification suppressed by prefs: " + title);
         }

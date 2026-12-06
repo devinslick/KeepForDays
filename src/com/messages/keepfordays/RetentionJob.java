@@ -11,7 +11,13 @@ import android.app.job.JobService;
  *  runs. (The legacy FSI/unlock-defer machinery is gone;
  *  UnlockReceiver is deleted.) NOTE: force-stop suspends jobs
  *  platform-wide until the app is next launched — the panel shows an
- *  OVERDUE flag. */
+ *  OVERDUE flag.
+ *
+ *  v1.1.3 HYBRID: this job is one of TWO triggers for the same pass —
+ *  the exact-alarm twin (AlarmReceiver) fires AT the run instant even in
+ *  deep doze (a doze-deferred job ran 7h late on 2026-12-06). Whichever
+ *  twin fires first re-arms both, so the other never double-runs. The
+ *  shared pass body lives in Ops.runScheduledPass. */
 public class RetentionJob extends JobService {
 
     @Override
@@ -20,31 +26,13 @@ public class RetentionJob extends JobService {
             jobFinished(params, false);
             return false;
         }
-        Ops.recordFire(this);
-        Ops.armNextRun(this);      // chain tomorrow's run BEFORE the pass
-        new Thread(new Runnable() {
+        Log2.line(this, "job fired");
+        Ops.runScheduledPass(this, new Runnable() {
             @Override
             public void run() {
-                try {
-                    String verdict = Ops.deletePass(RetentionJob.this, "job");
-                    Ops.setLastVerdict(RetentionJob.this, "job: " + verdict);
-                    if (verdict.startsWith("SKIP")) {
-                        Ops.notifyKind(RetentionJob.this, "fail",
-                                "Scheduled pass skipped — not provisioned",
-                                verdict + " — no messages were deleted.");
-                    } else {
-                        // v1.11.0: scheduled-run SUCCESS is a preference
-                        // (default OFF — no notification every day).
-                        Ops.notifyKind(RetentionJob.this, "sched_ok",
-                                "Scheduled retention pass complete", verdict);
-                    }
-                } catch (Throwable t) {
-                    Log2.line(RetentionJob.this, "job crashed: " + t);
-                } finally {
-                    jobFinished(params, false);
-                }
+                jobFinished(params, false);
             }
-        }).start();
+        });
         return true;
     }
 

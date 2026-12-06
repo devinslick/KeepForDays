@@ -150,12 +150,20 @@ transport, with the app staying fully offline. Full command reference:
 
 ## Scheduling
 
-Deterministic daily run hour (panel), self-re-arming one-shot
-JobScheduler jobs. The pass runs DIRECTLY at the hour — provisioned
+Deterministic daily run hour (panel), HYBRID trigger (v1.1.3): a
+persisted one-shot JobScheduler job (reboot-safe fallback) PLUS an
+exact alarm (`setExactAndAllowWhileIdle`, USE_EXACT_ALARM) that fires
+AT the hour even in deep doze — job batching alone can defer the run
+by hours on an untouched, dozing device. A boot receiver re-arms both
+after a reboot (alarms are in-memory and lost on power-off). Whichever
+twin fires first runs the pass and re-arms both, so the other never
+double-runs. The pass runs DIRECTLY at the hour — provisioned
 mode needs no screen, no Wi-Fi, no listener, so a locked or asleep
 03:00 run just runs. Force-stop suspends jobs platform-wide until the
 app is next launched (the panel shows an OVERDUE flag when that
-happens).
+happens). Home-Assistant-driven REPORT replies auto-clear from the
+shade 30s after posting (the companion sensor reads them at post
+time); verdict, failure, and test notifications persist.
 
 ## Panel reference
 

@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.messages.keepfordays"
-    android:versionCode="4"
-    android:versionName="1.1.2">
+    android:versionCode="5"
+    android:versionName="1.1.3">
 
     <uses-permission android:name="android.permission.READ_SMS"/>
     <uses-permission android:name="android.permission.SEND_SMS"/>
@@ -21,6 +21,13 @@
          setPersisted(true) throws IllegalArgumentException without it —
          schedule toggle refused loudly 2026-11-04). -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+
+    <!-- v1.1.3 HYBRID SCHEDULE: the exact alarm fires the run AT the run
+         instant even in deep doze (the persisted job remains the
+         reboot/off-day fallback). USE_EXACT_ALARM (API 33+) is
+         auto-granted and not user-revocable; API <= 32 needs no
+         permission for exact alarms. -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
 
     <uses-permission android:name="android.permission.READ_CALL_LOG"/>
     <uses-permission android:name="android.permission.WRITE_CALL_LOG"/>
@@ -127,6 +134,18 @@
         <!-- Testbed boundary tester (explicit-component broadcasts only,
              provisioned-gated; see BoundaryTestReceiver.java). -->
         <receiver android:name=".BoundaryTestReceiver" android:exported="true">
+        </receiver>
+
+        <!-- v1.1.3 HYBRID SCHEDULE twins. AlarmReceiver is triggered only
+             by our own PendingIntent (explicit intent) — not exported.
+             BootReceiver re-arms both twins at boot; BOOT_COMPLETED is a
+             protected broadcast (system-only sender). -->
+        <receiver android:name=".AlarmReceiver" android:exported="false"/>
+
+        <receiver android:name=".BootReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+            </intent-filter>
         </receiver>
     </application>
 </manifest>
