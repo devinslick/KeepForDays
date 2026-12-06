@@ -66,6 +66,27 @@ setting the appop) is what actually provisions it:
     adb shell pm grant com.messages.keepfordays android.permission.READ_CALL_LOG
     adb shell pm grant com.messages.keepfordays android.permission.WRITE_CALL_LOG
 
+## Deletion scope (number filter)
+
+Optionally, retention deletions can be limited to numbers containing a
+fragment you choose (Advanced → Deletion scope, or `SET_FILTER` from
+Home Assistant): set `0199` and only messages/calls whose stored
+number contains `0199` are deleted — rows that do not match are never
+deleted while the scope is set, whatever their age (the rolling window
+only applies inside the scope). Matching is a plain substring of the
+stored number: pick a digit run that appears contiguously (`0199`
+matches `555-0199`; `5550199` does not). MMS recipients are matched
+through the per-message `addr` subtable (any participant); calls match
+both `number` and `normalized_number`. The scope clause is appended to
+every phase — visible chunked pass and raw sweep alike — and a scoped
+clause that fails takes that table's sweep down with an error: the
+pass NEVER falls back to the unscoped delete (fail-closed). Setting a
+scope from none is pure narrowing and applies immediately; clearing or
+switching scopes from Home Assistant is a guarded two-step
+(`SET_FILTER` arms, `COMMIT_FILTER` applies, 10-minute expiry) because
+it un-protects rows the previous scope sheltered. TestOps purge is
+unaffected (structural date criterion, synthetic rows only).
+
 ## Safety invariants (the contract)
 
 1. **Window 1–36500 days, default 30.** Any integer in range is
@@ -143,9 +164,10 @@ data:
 loudly, nothing deleted.
 
 Home Assistant can also **manage the app end-to-end**: schedule, run
-time, retention window (reductions are a guarded two-step), key
-rotation, and machine-parseable state reporting — all over the same
-transport, with the app staying fully offline. Full command reference:
+time, retention window (reductions are a guarded two-step), deletion
+scope (widening changes are a guarded two-step), key rotation, and
+machine-parseable state reporting — all over the same transport, with
+the app staying fully offline. Full command reference:
 [docs/HA-MANAGEMENT.md](docs/HA-MANAGEMENT.md).
 
 ## Scheduling
@@ -180,10 +202,11 @@ Buttons:
   `SAVE HA KEY`, `EXPORT EVENTS.LOG`
 
 Navigation drawer: Home (status + action-needed banner + RUN PASS),
-Basic (window + HA key), Advanced (provisioning detail + invariants),
-Scheduling (toggle + run hour + next/last), Debug (synthetic seed/
-purge + broadcast reference), Help, Logs (events.log tail + export).
-Onboarding wizard on first run, skippable at every step.
+Basic (window + HA key), Advanced (provisioning detail + deletion
+scope + event-log export), Scheduling (toggle + run time + next/last),
+Debug (synthetic seed/purge + broadcast reference), Help, Logs
+(events.log tail + export). Onboarding wizard on first run, skippable
+at every step.
 
 ## TestOps — synthetic test data
 

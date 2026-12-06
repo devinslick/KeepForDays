@@ -32,7 +32,7 @@ import java.io.OutputStream;
  *  run). Engine logic stays in Ops/TestOps — this file is UI only. */
 public class MainActivity extends Activity {
 
-    static final String VER = "1.1.3";
+    static final String VER = "1.2.0";
 
     static final String[] NAV = {"Home", "Basic", "Advanced", "Scheduling",
             "Notifications", "Debug", "Help", "Logs", "About"};
@@ -264,6 +264,7 @@ public class MainActivity extends Activity {
         final int tMms = TestOps.testMmsCount(this);
         final int tCalls = TestOps.testCallCount(this);
         final boolean sched = Ops.scheduleEnabled(this);
+        final String flt = Ops.addrFilter(this);   // v1.2.0 scope line
         runOnUiThread(new Runnable() {
             public void run() {
                 if (homeBox == null || homeBox.getParent() == null) return;
@@ -369,6 +370,8 @@ public class MainActivity extends Activity {
                 homeBox.addView(chips);
                 homeBox.addView(Ui.body(MainActivity.this,
                         "window: " + days + "d"
+                        + "\nscope: " + (flt.length() == 0
+                                ? "all numbers" : "'" + flt + "'")
                         + "\nsms: total=" + smsTot + "  older-than-window=" + smsOld
                         + "\nmms: total=" + mmsTot + "  older-than-window=" + mmsOld
                         + "\ncalls: total=" + (callTot < 0 ? "n/a (no permission)" : callTot)
@@ -469,6 +472,42 @@ public class MainActivity extends Activity {
                 + " reboots and app updates); if role churn ever stomps"
                 + " one, re-run its command."));
         sectionHost.addView(prov);
+
+        // v1.2.0 deletion scope (address filter). The panel applies
+        // immediately in both directions (direct local action, like the
+        // window field); HA changes follow the arm/commit doctrine.
+        LinearLayout scope = Ui.card(this);
+        scope.addView(Ui.title(this, "Deletion scope"));
+        String flt = Ops.addrFilter(this);
+        scope.addView(Ui.body(this, flt.length() == 0
+                ? "off — passes delete ALL numbers older than the window."
+                : "only rows whose number contains '" + flt
+                        + "' are deleted; everything else is kept."));
+        scope.addView(Ui.small(this, "Substring match on the stored number"
+                + " — pick a digit run that appears contiguously"
+                + " (\"0199\" matches 555-0199; \"5550199\" does not)."
+                + " While a scope is set, non-matching messages and calls"
+                + " are NEVER deleted, whatever their age. Home Assistant"
+                + " changes that widen the scope (clearing or switching)"
+                + " use an arm/commit two-step; here it applies"
+                + " immediately."));
+        final EditText scopeEdit = new EditText(this);
+        scopeEdit.setHint("number contains (empty = off)");
+        scopeEdit.setText(flt);
+        scope.addView(scopeEdit, Ui.match());
+        Button scopeSave = Ui.filled(this, "SAVE SCOPE");
+        scopeSave.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                String bad = Ops.setAddrFilter(MainActivity.this,
+                        scopeEdit.getText().toString());
+                logLine(bad == null ? "deletion scope saved"
+                                    : "REFUSED: " + bad);
+                buildAdvanced();
+                refresh();
+            }
+        });
+        scope.addView(scopeSave, Ui.match());
+        sectionHost.addView(scope);
 
         LinearLayout ev = Ui.card(this);
         ev.addView(Ui.title(this, "Event log"));
@@ -767,6 +806,20 @@ public class MainActivity extends Activity {
                 + " it from the Phone app's history too — both read the"
                 + " same provider. The dialer role always rests with your"
                 + " Phone app — this app never takes it.");
+        helpCard("Deletion scope",
+                "Advanced > Deletion scope limits retention deletions to"
+                + " numbers containing a fragment you choose: set \"0199\""
+                + " and only messages/calls whose stored number contains"
+                + " 0199 are deleted — everything else is KEPT, whatever"
+                + " its age (the rolling window only applies inside the"
+                + " scope). Matching is a plain substring of the stored"
+                + " number, so pick a digit run that appears contiguously"
+                + " (\"0199\" matches 555-0199; \"5550199\" does not)."
+                + " Clearing the scope puts every number back in scope at"
+                + " the next pass. From Home Assistant, changes that"
+                + " widen the scope are a guarded two-step (SET_FILTER"
+                + " arms, COMMIT_FILTER applies); narrowing applies"
+                + " immediately.");
         helpCard("RCS",
                 "SMS and MMS work with any messaging app — they all read"
                 + " the same Android message provider this app manages"
@@ -849,6 +902,13 @@ public class MainActivity extends Activity {
                 + " immediately; REDUCING it only ARMS for 10 minutes —"
                 + " send COMMIT_WINDOW to apply (a safety two-step: the"
                 + " window is what decides what gets deleted).\n"
+                + "SET_FILTER — val: limits deletions to numbers"
+                + " containing it (1-32 chars, no comma/colon/space);"
+                + " empty val clears. Setting a scope from none applies"
+                + " immediately; clearing or changing ARMS for 10 minutes"
+                + " — send COMMIT_FILTER to apply (a widening scope can"
+                + " un-protect rows, so it gets the same two-step as"
+                + " window reductions).\n"
                 + "SET_KEY — newkey rotates the shared key (8-64 chars,"
                 + " no comma/colon/space); the FIRST key is set here in"
                 + " the app, never via HA.\n"
@@ -890,7 +950,15 @@ public class MainActivity extends Activity {
                 + "      intent_package_name: com.messages.keepfordays\n"
                 + "      intent_action: >-\n"
                 + "        com.messages.keepfordays.action.COMMIT_WINDOW\n"
-                + "      intent_extras: \"key:<YOUR_SHARED_KEY>\"";
+                + "      intent_extras: \"key:<YOUR_SHARED_KEY>\"\n"
+                + "- action: notify.mobile_app_<name>\n"
+                + "  data:\n"
+                + "    message: command_broadcast_intent\n"
+                + "    data:\n"
+                + "      intent_package_name: com.messages.keepfordays\n"
+                + "      intent_action: >-\n"
+                + "        com.messages.keepfordays.action.SET_FILTER\n"
+                + "      intent_extras: \"key:<YOUR_SHARED_KEY>, val:0199\"";
         haMgmt.addView(Ui.mono(this, haMgmtYaml));
         Button haMgmtCopy = Ui.tonal(this, "COPY MANAGEMENT YAML");
         haMgmtCopy.setOnClickListener(new View.OnClickListener() {

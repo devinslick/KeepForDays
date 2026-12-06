@@ -59,13 +59,20 @@ All actions are prefixed `com.messages.keepfordays.action.`:
 | `SET_RUN_TIME` | `key`, `h` (0-23), `m` (0-59), optional `seq` | Sets the daily run time; re-arms the schedule if it is ON. |
 | `SET_WINDOW` | `key`, `days` (1-36500), optional `seq` | `days ≥ current`: applies immediately. `days < current`: ARMS only (nothing changes; 10-minute expiry). |
 | `COMMIT_WINDOW` | `key`, optional `days` echo, optional `seq` | Applies the armed pending reduction; refuses if missing, expired, or echo-mismatched. |
+| `SET_FILTER` | `key`, `val` (1-32 chars, no `,`/`:`/whitespace; absent/empty = clear), optional `seq` | Sets/clears the deletion scope: only numbers containing `val` are deleted. No scope → scope: applies immediately (pure narrowing). Scope → different scope or clear: ARMS only (widening un-protects rows; 10-minute expiry). |
+| `COMMIT_FILTER` | `key`, optional `val` echo, optional `seq` | Applies the armed scope change; refuses if missing, expired, or echo-mismatched. |
 | `SET_KEY` | `key`, `newkey` (8-64 chars, no `,`/`:`/whitespace), optional `seq` | Rotates the shared key. Bootstrap (first key) is app-side only. |
 
 **Reducing the retention window is always the two-step** — `SET_WINDOW`
 with a smaller `days` arms it (the app posts an ARMED notice and changes
 nothing; the pending value expires after 10 minutes), then
 `COMMIT_WINDOW` applies it. An optional `days` echo on the commit must
-match the armed value. Increases apply immediately. Config changes take
+match the armed value. Increases apply immediately. The deletion scope
+follows the same doctrine in reverse: setting a scope where none
+existed is pure narrowing and applies immediately; **clearing or
+switching a scope is always the two-step** (`SET_FILTER` arms,
+`COMMIT_FILTER` applies) — a scope change can un-protect rows the old
+scope sheltered. Config changes take
 effect at the next pass; a running pass works from its start-time
 snapshot.
 
@@ -105,6 +112,19 @@ intent_action: com.messages.keepfordays.action.COMMIT_WINDOW
 intent_extras: "key:<YOUR_SHARED_KEY>,days:14"
 ```
 
+Scope deletions to numbers containing `0199` (applies immediately when
+no scope was set; clearing later is the two-step):
+
+```yaml
+intent_action: com.messages.keepfordays.action.SET_FILTER
+intent_extras: "key:<YOUR_SHARED_KEY>,val:0199"
+# later, to clear or switch (two steps):
+intent_action: com.messages.keepfordays.action.SET_FILTER
+intent_extras: "key:<YOUR_SHARED_KEY>"        # arm the clear
+intent_action: com.messages.keepfordays.action.COMMIT_FILTER
+intent_extras: "key:<YOUR_SHARED_KEY>"
+```
+
 Rotate the shared key (8-64 chars; `,` `:` and whitespace are
 unsendable through the transport and refused at set-time):
 
@@ -119,10 +139,12 @@ intent_extras: "key:<OLD_KEY>,newkey:<NEW_KEY>"
 `k=v` space-separated (quoted strings):
 
 ```
-kfd_state ver=1.1.0 window=30d schedule=ON run=11:30 next=2026-12-05 11:30 provisioned=sms+calls verdict="ha: pass complete — nothing older than 30d" today=0/4/2 ops=run_retention,report,set_window,commit_window,set_schedule,set_run_time,set_key
+kfd_state ver=1.1.0 window=30d filter=none schedule=ON run=11:30 next=2026-12-05 11:30 provisioned=sms+calls verdict="ha: pass complete — nothing older than 30d" today=0/4/2 ops=run_retention,report,set_window,commit_window,set_filter,commit_filter,set_schedule,set_run_time,set_key
 ```
 
 - `provisioned=` ∈ {`none`, `sms`, `calls`, `sms+calls`}
+- `filter=` ∈ {`none`, the scope value} — v1.2.0+; the active deletion
+  scope (only numbers containing the value are deleted)
 - `next=-` when the schedule is OFF
 - `verdict` is the last pass/command result (it is carried on every
   REPORT, so it may read as stale after time — it is not a fresh event)

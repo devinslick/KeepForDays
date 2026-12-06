@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.messages.keepfordays"
-    android:versionCode="5"
-    android:versionName="1.1.3">
+    android:versionCode="6"
+    android:versionName="1.2.0">
 
     <uses-permission android:name="android.permission.READ_SMS"/>
     <uses-permission android:name="android.permission.SEND_SMS"/>
@@ -116,9 +116,10 @@
              key extra (HA companion is 3P; no platform gate covers it).
              Wrong/missing key = loud events.log refusal, nothing runs.
              v1.1.0: the receiver's key gate covers REPORT/SET_SCHEDULE/
-             SET_RUN_TIME/SET_WINDOW/COMMIT_WINDOW/SET_KEY too. RUN_PASS is
-             explicit-component only (orchestration entry point, not
-             implicit-broadcast). -->
+             SET_RUN_TIME/SET_WINDOW/COMMIT_WINDOW/SET_KEY too. v1.2.0:
+             SET_FILTER/COMMIT_FILTER join (deletion scope, arm/commit
+             on widening). RUN_PASS is explicit-component only
+             (orchestration entry point, not implicit-broadcast). -->
         <receiver android:name=".RetentionReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="com.messages.keepfordays.action.RUN_RETENTION"/>
@@ -127,6 +128,8 @@
                 <action android:name="com.messages.keepfordays.action.SET_RUN_TIME"/>
                 <action android:name="com.messages.keepfordays.action.SET_WINDOW"/>
                 <action android:name="com.messages.keepfordays.action.COMMIT_WINDOW"/>
+                <action android:name="com.messages.keepfordays.action.SET_FILTER"/>
+                <action android:name="com.messages.keepfordays.action.COMMIT_FILTER"/>
                 <action android:name="com.messages.keepfordays.action.SET_KEY"/>
             </intent-filter>
         </receiver>

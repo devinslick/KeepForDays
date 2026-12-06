@@ -112,6 +112,99 @@ public final class Ops {
         Log2.line(c, "HA key " + (k == null || k.length() == 0 ? "cleared" : "set"));
     }
 
+    // ---- v1.2.0 deletion scope (address filter) ----
+    // When set, retention passes delete only rows whose stored number
+    // CONTAINS this substring (SQL LIKE, wildcards escaped — a filter
+    // containing % or _ matches literally); rows that do not match are
+    // never deleted while a scope is set — the rolling window only
+    // applies inside the scope. Matching runs on the STORED string: pick
+    // a digit run that appears contiguously ("0199" matches 555-0199;
+    // "5550199" does not). Validation mirrors SET_KEY: no comma/colon/
+    // whitespace (the HA transport's delimiters; kfd_state is a
+    // space-separated token line).
+
+    public static final int MAX_FILTER_LEN = 32;
+
+    /** @return null when val is a valid scope value (or empty = clear);
+     *  otherwise the refusal text. Does NOT persist. */
+    public static String checkFilterFormat(String f) {
+        if (f == null) f = "";
+        f = f.trim();
+        if (f.length() == 0) return null;
+        if (f.length() > MAX_FILTER_LEN || f.indexOf(',') >= 0
+                || f.indexOf(':') >= 0 || f.matches(".*\\s.*"))
+            return "1-" + MAX_FILTER_LEN + " chars, no comma/colon/space";
+        return null;
+    }
+
+    public static String addrFilter(Context c) {
+        String f = p(c).getString("addr_filter", "");
+        return f == null ? "" : f;
+    }
+
+    /** Validates + persists. Empty clears. @return null when saved;
+     *  an error message on refusal. */
+    public static String setAddrFilter(Context c, String f) {
+        if (f == null) f = "";
+        f = f.trim();
+        String bad = checkFilterFormat(f);
+        if (bad != null) {
+            Log2.line(c, "deletion scope REFUSED — " + bad);
+            return bad;
+        }
+        if (f.length() == 0) {
+            p(c).edit().putString("addr_filter", "").commit();
+            Log2.line(c, "deletion scope CLEARED — all numbers in scope");
+            return null;
+        }
+        p(c).edit().putString("addr_filter", f).commit();
+        Log2.line(c, "deletion scope set: only numbers containing '" + f
+                + "' are deleted; everything else is KEPT");
+        return null;
+    }
+
+    /** SQL LIKE pattern for the scope: %f% with \ % _ escaped, used with
+     *  LIKE ? ESCAPE '\' — fail-closed: no surprise-widening. */
+    static String likePattern(String f) {
+        StringBuilder s = new StringBuilder("%");
+        for (int i = 0; i < f.length(); i++) {
+            char ch = f.charAt(i);
+            if (ch == '\\' || ch == '%' || ch == '_') s.append('\\');
+            s.append(ch);
+        }
+        return s.append('%').toString();
+    }
+
+    // ---- v1.2.0 HA scope arm/commit (same doctrine as SET_WINDOW) ----
+    // Setting a scope from none = pure narrowing, applies immediately.
+    // Clearing, or switching scopes, WIDENS what the next pass may
+    // delete (it un-protects rows the previous scope sheltered) — those
+    // only ARM; COMMIT_FILTER applies within the 10-minute expiry.
+
+    public static void armFilterPending(Context c, String val) {
+        long exp = System.currentTimeMillis() + PENDING_WINDOW_TTL_MS;
+        p(c).edit().putString("ha_pending_filter", val)
+              .putLong("ha_pending_filter_exp", exp).commit();
+        Log2.line(c, "ha: SET_FILTER ARMED old="
+                + (addrFilter(c).length() == 0 ? "(none)" : "'" + addrFilter(c) + "'")
+                + " new=" + (val.length() == 0 ? "(none)" : "'" + val + "'")
+                + " — send COMMIT_FILTER within 10m");
+    }
+
+    /** @return the armed value ("" = armed clear), or null when nothing armed. */
+    public static String pendingFilterVal(Context c) {
+        return p(c).getString("ha_pending_filter", null);
+    }
+
+    public static long pendingFilterExp(Context c) {
+        return p(c).getLong("ha_pending_filter_exp", 0L);
+    }
+
+    public static void clearFilterPending(Context c) {
+        p(c).edit().remove("ha_pending_filter")
+              .remove("ha_pending_filter_exp").commit();
+    }
+
     // ---- v1.8.0 provisioning (the appop self-check) ----
 
     /** OP_WRITE_SMS is hidden from the public SDK (no OPSTR constant);
@@ -556,9 +649,12 @@ public final class Ops {
          .append(sms && call ? "sms+calls" : sms ? "sms" : call ? "calls" : "none");
         String v = lastVerdict(c);
         s.append(" verdict=\"").append(v == null ? "" : v.replace("\"", "'")).append('"');
+        String flt = addrFilter(c);   // v1.2.0: token-safe (validated no-ws/comma)
+        s.append(" filter=").append(flt.length() == 0 ? "none" : flt);
         int[] t = todayCounts(c);   // v1.1.2: today=sms/mms/calls (local day)
         s.append(" today=").append(t[0]).append('/').append(t[1]).append('/').append(t[2]);
-        s.append(" ops=run_retention,report,set_window,commit_window,set_schedule,set_run_time,set_key");
+        s.append(" ops=run_retention,report,set_window,commit_window,"
+                + "set_filter,commit_filter,set_schedule,set_run_time,set_key");
         return s.toString();
     }
 
@@ -653,10 +749,37 @@ public final class Ops {
         long cutMs = System.currentTimeMillis() - days * DAY_MS;
         String smsCut = String.valueOf(cutMs);
         String mmsCut = String.valueOf(cutMs / 1000L);
+        // v1.2.0 deletion scope: appended to EVERY where clause below —
+        // counts, chunked select/delete, and the raw sweeps alike. If a
+        // scoped clause ever throws, that table's sweep stops and the
+        // error is reported; the code NEVER falls back to the unscoped
+        // date-only delete. A narrowed pass fails CLOSED, never wider.
+        String f = addrFilter(c);
+        boolean scoped = f.length() > 0;
+        String like = scoped ? likePattern(f) : null;
+        String ESC = " LIKE ? ESCAPE '\\'";
+        String smsSel = "date < ?" + (scoped ? " AND address" + ESC : "");
+        String[] smsArgs = scoped ? new String[]{smsCut, like}
+                                  : new String[]{smsCut};
+        // MMS has NO address column (live-proven) — recipients live in
+        // the per-message addr subtable; any addr row matching = a
+        // participant (FROM/TO/CC alike).
+        String mmsSel = "date < ?" + (scoped
+                ? " AND _id IN (SELECT msg_id FROM addr WHERE address"
+                        + ESC + ")" : "");
+        String[] mmsArgs = scoped ? new String[]{mmsCut, like}
+                                  : new String[]{mmsCut};
+        // CallLog: match both the display number and the E.164
+        // normalized form; NULL normalized rows fall to number.
+        String callSel = "date < ?" + (scoped
+                ? " AND (number" + ESC + " OR normalized_number" + ESC + ")" : "");
+        String[] callArgs = scoped ? new String[]{smsCut, like, like}
+                                   : new String[]{smsCut};
         Log2.line(c, "pass(" + source + "): provisioned mode (per-type;"
                 + " sms=" + (smsOk ? "yes" : "SKIP") + " calls="
                 + (callOk ? "yes" : "SKIP") + "; role NOT held) N=" + days
-                + "d cutoff(ms)=" + smsCut);
+                + "d cutoff(ms)=" + smsCut
+                + (scoped ? " scope='" + f + "'" : " scope=all"));
 
         String err = null;
         StringBuilder skip = new StringBuilder();
@@ -672,16 +795,16 @@ public final class Ops {
             // deletes. Bounded 500-row batches keep Google Messages'
             // bugle_db reconciliation smooth for real (default-app-
             // created) rows.
-            smsBefore = countRows(c, Telephony.Sms.CONTENT_URI, "date < ?", new String[]{smsCut});
-            mmsBefore = countRows(c, Telephony.Mms.CONTENT_URI, "date < ?", new String[]{mmsCut});
+            smsBefore = countRows(c, Telephony.Sms.CONTENT_URI, smsSel, smsArgs);
+            mmsBefore = countRows(c, Telephony.Mms.CONTENT_URI, mmsSel, mmsArgs);
             if (smsBefore > 0) {
-                smsOut = chunkedDelete(c, Telephony.Sms.CONTENT_URI, "date < ?",
-                        new String[]{smsCut}, smsBefore);
+                smsOut = chunkedDelete(c, Telephony.Sms.CONTENT_URI, smsSel,
+                        smsArgs, smsBefore);
                 if (smsOut[2] != 0) err = "sms batches:" + smsOut[2];
             }
             if (mmsBefore > 0) {
-                mmsOut = chunkedDelete(c, Telephony.Mms.CONTENT_URI, "date < ?",
-                        new String[]{mmsCut}, mmsBefore);
+                mmsOut = chunkedDelete(c, Telephony.Mms.CONTENT_URI, mmsSel,
+                        mmsArgs, mmsBefore);
                 if (mmsOut[2] != 0) err = (err == null ? "" : err + "; ")
                         + "mms batches:" + mmsOut[2];
             }
@@ -694,23 +817,25 @@ public final class Ops {
             // The DELETE path hits the base table UNFILTERED, so an
             // unconditional raw WHERE sweep per table removes what
             // phase 1 could not see. Delete return values are the
-            // truth; ret 0 = genuinely nothing.
+            // truth; ret 0 = genuinely nothing. (With a scope set the
+            // sweep carries the SAME scoped clause — never an unscoped
+            // fallback: fail-closed.)
             try {
                 smsRaw = c.getContentResolver().delete(Telephony.Sms.CONTENT_URI,
-                        "date < ?", new String[]{smsCut});
+                        smsSel, smsArgs);
             } catch (Throwable t) {
                 err = (err == null ? "" : err + "; ")
                         + "sms raw sweep threw: " + t.getMessage();
             }
             try {
                 mmsRaw = c.getContentResolver().delete(Telephony.Mms.CONTENT_URI,
-                        "date < ?", new String[]{mmsCut});
+                        mmsSel, mmsArgs);
             } catch (Throwable t) {
                 err = (err == null ? "" : err + "; ")
                         + "mms raw sweep threw: " + t.getMessage();
             }
-            smsAfter = countRows(c, Telephony.Sms.CONTENT_URI, "date < ?", new String[]{smsCut});
-            mmsAfter = countRows(c, Telephony.Mms.CONTENT_URI, "date < ?", new String[]{mmsCut});
+            smsAfter = countRows(c, Telephony.Sms.CONTENT_URI, smsSel, smsArgs);
+            mmsAfter = countRows(c, Telephony.Mms.CONTENT_URI, mmsSel, mmsArgs);
             smsDel = (smsBefore - smsAfter) + smsRaw;
             mmsDel = (mmsBefore - mmsAfter) + mmsRaw;
         } else {
@@ -727,11 +852,11 @@ public final class Ops {
         if (callOk) {
             callBefore = countRows(c,
                     android.provider.CallLog.Calls.CONTENT_URI,
-                    "date < ?", new String[]{smsCut});
+                    callSel, callArgs);
             if (callBefore > 0) {
                 callOut = chunkedDelete(c,
                         android.provider.CallLog.Calls.CONTENT_URI,
-                        "date < ?", new String[]{smsCut}, callBefore);
+                        callSel, callArgs, callBefore);
                 if (callOut[2] != 0) err = (err == null ? "" : err + "; ")
                         + "call chunk select:" + callOut[2];
             }
@@ -739,14 +864,14 @@ public final class Ops {
             try {
                 callRaw = c.getContentResolver().delete(
                         android.provider.CallLog.Calls.CONTENT_URI,
-                        "date < ?", new String[]{smsCut});
+                        callSel, callArgs);
             } catch (Throwable t) {
                 err = (err == null ? "" : err + "; ")
                         + "call raw sweep threw: " + t.getMessage();
             }
             int callAfterLocal = countRows(c,
                     android.provider.CallLog.Calls.CONTENT_URI,
-                    "date < ?", new String[]{smsCut});
+                    callSel, callArgs);
             callAfter = callAfterLocal;
             callDel = (callBefore - callAfter) + callRaw;
         } else {
@@ -758,7 +883,12 @@ public final class Ops {
         if (smsDel <= 0 && mmsDel <= 0 && callDel <= 0) {
             // honest: BOTH the visible pass and the raw sweep found
             // nothing — the restricted view no longer gates the verdict.
-            res = "nothing older than " + days + "d — nothing deleted";
+            // Errors ride along (a scoped clause that threw must read as
+            // an error, not as a clean "nothing matched").
+            res = "nothing older than " + days + "d"
+                    + (scoped ? " matching '" + f + "'" : "")
+                    + (err == null ? "" : "; errors: " + err)
+                    + " — nothing deleted";
         } else {
             // totals lead: the notification reads "deleted N sms and M
             // mms and K calls"; the phase decomposition stays in
@@ -771,6 +901,7 @@ public final class Ops {
                     + "/" + mmsOut[0] + "/" + callOut[0]);
             res = "deleted " + smsDel + " sms and " + mmsDel + " mms and "
                     + callDel + " calls older than " + days + "d"
+                    + (scoped ? " matching '" + f + "'" : "")
                     + (err == null ? "" : "; errors: " + err);
         }
         res = res + skip;

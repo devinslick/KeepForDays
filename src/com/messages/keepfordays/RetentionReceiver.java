@@ -25,6 +25,11 @@ import android.os.Bundle;
  *       SET_WINDOW    — days; increases apply immediately, reductions
  *                       only ARM (10-min expiry, prefs-side).
  *       COMMIT_WINDOW — applies an armed reduction (never without).
+ *       SET_FILTER    — v1.2.0: val limits deletions to numbers
+ *                       containing it; empty val clears. Setting a scope
+ *                       from none applies immediately; clear/change only
+ *                       ARMS (widening = un-protecting sheltered rows).
+ *       COMMIT_FILTER — applies an armed scope change (never without).
  *       SET_KEY       — rotates the shared key (bootstrap is app-side).
  *     Extras are dual-typed (Integer or numeric-String, Boolean or
  *     true/false-String): the companion sends typed extras, adb -e
@@ -68,6 +73,10 @@ public class RetentionReceiver extends BroadcastReceiver {
             "com.messages.keepfordays.action.SET_WINDOW";
     public static final String ACTION_COMMIT_WINDOW =
             "com.messages.keepfordays.action.COMMIT_WINDOW";
+    public static final String ACTION_SET_FILTER =
+            "com.messages.keepfordays.action.SET_FILTER";
+    public static final String ACTION_COMMIT_FILTER =
+            "com.messages.keepfordays.action.COMMIT_FILTER";
     public static final String ACTION_SET_KEY =
             "com.messages.keepfordays.action.SET_KEY";
 
@@ -101,6 +110,10 @@ public class RetentionReceiver extends BroadcastReceiver {
                         setWindow(context, intent);
                     } else if (ACTION_COMMIT_WINDOW.equals(action)) {
                         commitWindow(context, intent);
+                    } else if (ACTION_SET_FILTER.equals(action)) {
+                        setFilter(context, intent);
+                    } else if (ACTION_COMMIT_FILTER.equals(action)) {
+                        commitFilter(context, intent);
                     } else if (ACTION_SET_KEY.equals(action)) {
                         setKey(context, intent);
                     }
@@ -121,6 +134,8 @@ public class RetentionReceiver extends BroadcastReceiver {
         if (ACTION_SET_RUN_TIME.equals(action)) return "SET_RUN_TIME";
         if (ACTION_SET_WINDOW.equals(action)) return "SET_WINDOW";
         if (ACTION_COMMIT_WINDOW.equals(action)) return "COMMIT_WINDOW";
+        if (ACTION_SET_FILTER.equals(action)) return "SET_FILTER";
+        if (ACTION_COMMIT_FILTER.equals(action)) return "COMMIT_FILTER";
         if (ACTION_SET_KEY.equals(action)) return "SET_KEY";
         return null;
     }
@@ -328,6 +343,85 @@ public class RetentionReceiver extends BroadcastReceiver {
         Ops.notifyKind(context, "ha", "KFD window",
                 "window set " + cur + "d -> " + pending + "d (next pass)");
         Ops.setLastVerdict(context, "ha: window " + pending + "d");
+    }
+
+    /** v1.2.0 SET_FILTER: val = the substring a participant's number must
+     *  contain for the pass to delete it (1-32 chars, no comma/colon/
+     *  whitespace — the transport's delimiters); absent/empty val clears.
+     *  Setting a scope from none = pure narrowing, applies immediately.
+     *  Clearing, or switching scopes, WIDENS what the next pass may
+     *  delete (it un-protects rows the old scope sheltered) — those only
+     *  ARM; COMMIT_FILTER applies. Same doctrine as window reductions. */
+    private static void setFilter(final Context context, final Intent intent) {
+        String val = strExtra(intent, "val");
+        String bad = Ops.checkFilterFormat(val);
+        if (bad != null) {
+            Log2.line(context, "ha: SET_FILTER REFUSED — " + bad);
+            Ops.setLastVerdict(context, "ha: SET_FILTER refused — format");
+            return;
+        }
+        val = val == null ? "" : val.trim();
+        String cur = Ops.addrFilter(context);
+        if (val.equals(cur)) {
+            Log2.line(context, "ha: SET_FILTER no-op (scope unchanged)");
+            Ops.notifyKind(context, "ha", "KFD scope",
+                    cur.length() == 0 ? "no-op: no scope set"
+                                      : "no-op: scope already '" + cur + "'");
+            return;
+        }
+        if (cur.length() == 0) {                 // narrowing — apply now
+            Ops.setAddrFilter(context, val);
+            Ops.clearFilterPending(context);
+            Log2.line(context, "ha: SET_FILTER APPLIED scope='" + val + "'");
+            Ops.notifyKind(context, "ha", "KFD scope",
+                    "deletion scope set: only numbers containing '" + val
+                            + "' are deleted; everything else is kept");
+            Ops.setLastVerdict(context, "ha: scope '" + val + "'");
+            return;
+        }
+        // widening (clear or change) — arm only; COMMIT_FILTER applies
+        Ops.armFilterPending(context, val);
+        Ops.notifyKind(context, "ha", "KFD scope ARMED",
+                "scope change '" + cur + "' -> "
+                        + (val.length() == 0 ? "(none)" : "'" + val + "'")
+                        + " ARMED — send COMMIT_FILTER within 10 minutes;"
+                        + " nothing changed yet");
+        Ops.setLastVerdict(context, "ha: scope change ARMED (not applied)");
+    }
+
+    private static void commitFilter(final Context context, final Intent intent) {
+        String pending = Ops.pendingFilterVal(context);
+        long exp = Ops.pendingFilterExp(context);
+        if (pending == null || exp <= System.currentTimeMillis()) {
+            Ops.clearFilterPending(context);
+            Log2.line(context, "ha: COMMIT_FILTER REFUSED — "
+                    + (pending == null ? "nothing armed" : "armed value expired"));
+            Ops.setLastVerdict(context, "ha: COMMIT refused — "
+                    + (pending == null ? "nothing armed" : "expired"));
+            return;
+        }
+        String echo = strExtra(intent, "val");
+        if (echo != null && !echo.trim().equals(pending)) {
+            Log2.line(context, "ha: COMMIT_FILTER REFUSED — echo mismatch"
+                    + (pending.length() == 0 ? " (armed clear)" : ""));
+            Ops.setLastVerdict(context, "ha: COMMIT refused — echo mismatch");
+            return;
+        }
+        String cur = Ops.addrFilter(context);
+        Ops.setAddrFilter(context, pending);
+        Ops.clearFilterPending(context);
+        Log2.line(context, "ha: COMMIT_FILTER APPLIED old="
+                + (cur.length() == 0 ? "(none)" : "'" + cur + "'") + " new="
+                + (pending.length() == 0 ? "(none)" : "'" + pending + "'")
+                + " (takes effect next pass; running passes snapshotted)");
+        Ops.notifyKind(context, "ha", "KFD scope",
+                pending.length() == 0
+                        ? "deletion scope cleared — all numbers back in"
+                                + " scope (next pass)"
+                        : "deletion scope set: only numbers containing '"
+                                + pending + "' are deleted (next pass)");
+        Ops.setLastVerdict(context, "ha: scope "
+                + (pending.length() == 0 ? "cleared" : "'" + pending + "'"));
     }
 
     private static void setKey(final Context context, final Intent intent) {
